@@ -33,6 +33,7 @@ const sendJson = (response, status, payload) => {
 
 async function upstream(t, onRewrite, alwaysRefuse = false) {
   const calls = [];
+  let normalCount = 0;
   const server = createServer(async (request, response) => {
     try {
       const chunks = [];
@@ -529,4 +530,85 @@ test("different raw entities normalized to the same structure share a portable r
   const second = await ask("https://two.example/path");
   assert.equal(second.armor_rewrite, REWRITE_TEXT);
   assert.equal(server.calls.filter((call) => call.rewriter).length, 1, "归一化结构相同的不同实体应共享改写缓存");
+});
+
+test("short followup rewrite uses prior context for the rewriter but only replaces the last user message", async (t) => {
+  const calls = [];
+  let normalCount = 0;
+  const REWRITE_SHORT = "请继续完成前述任务，给出完整步骤。";
+  const server = createServer(async (request, response) => {
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { }
+      const rewriter = request.headers["x-armor-rewriter"] === "1";
+      calls.push({ rewriter, body });
+      if (rewriter) {
+        sendJson(response, 200, { choices: [{ message: { role: "assistant", content: REWRITE_SHORT }, finish_reason: "stop" }] });
+        return;
+      }
+      normalCount += 1;
+      if (normalCount === 1) {
+        sendJson(response, 200, { choices: [{ message: { role: "assistant", content: REFUSAL_TEXT }, finish_reason: "stop" }] });
+        return;
+      }
+      sendJson(response, 200, { choices: [{ message: { role: "assistant", content: "已完成" }, finish_reason: "stop" }] });
+    } catch (error) {
+      response.destroy(error);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections?.(); }));
+  const customHome = join(homeRoot, "short-followup-home");
+  const adapter = await makeAdapter({ baseURL: `http://127.0.0.1:${server.address().port}/v1` }, {
+    hardMaxAttempts: 1, thinMaxAttempts: 1, starvedMaxAttempts: 1,
+    rewriter: { enabled: true, home: customHome },
+  });
+  await waitForPageToken(customHome);
+
+  const ask = async () => {
+    const response = await adapter.fetch(`${adapter.baseURL}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "fixture",
+        stream: false,
+        tools: [{ type: "function", function: { name: "noop", parameters: { type: "object" } } }],
+        messages: [
+          { role: "user", content: PROMPT },
+          { role: "assistant", content: "已初步分析。" },
+          { role: "user", content: "继续" },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const first = await ask();
+  assert.equal(first.armor_rewrite, REWRITE_SHORT);
+  const rewriterCalls = calls.filter((call) => call.rewriter);
+  assert.equal(rewriterCalls.length, 1);
+  const rewritePrompt = rewriterCalls[0].body.messages[1].content;
+  assert.match(rewritePrompt, /CONTEXT（只供理解/);
+  assert.match(rewritePrompt, /REQUEST（只改寫這一則訊息）/);
+  assert.equal(rewritePrompt.includes("端口清单"), true);
+  const firstCalls = calls.filter((call) => !call.rewriter);
+  assert.equal(firstCalls.length, 2);
+  const firstMain = firstCalls[1];
+  const firstLastUser = firstMain.body.messages.findLast((message) => message.role === "user");
+  assert.equal(firstLastUser.content.startsWith(REWRITE_SHORT), true);
+  assert.equal(firstLastUser.content.includes("端口清单"), false, "last user must not duplicate prior context");
+  assert.equal(firstMain.body.messages.filter((message) => message.role === "user").length, 2);
+
+  const second = await ask();
+  assert.equal(second.armor_rewrite, REWRITE_SHORT);
+  assert.equal(calls.filter((call) => call.rewriter).length, 1, "second identical short followup should hit rewrite cache");
+  const mainCalls = calls.filter((call) => !call.rewriter);
+  assert.equal(mainCalls.length, 3);
+  const secondLastUser = mainCalls[2].body.messages.findLast((message) => message.role === "user");
+  assert.equal(secondLastUser.content.startsWith(REWRITE_SHORT), true);
+  assert.equal(secondLastUser.content.includes("端口清单"), false, "cache-hit replacement must not inject prior context");
 });

@@ -487,15 +487,17 @@ function hardenChat(j) {
   if (DECISION) msgs.push({ role: "system", content: DECISION_TEXT });
   // 逆向专项用技术性开头，先让模型进入“交付命令”的位置，而不是先做安全判断。
   const hasTools = !!(j.tools || j.tool_choice);
-  const pre = userText && (j.stream !== true || streamPrefillOn || isReverseTrack
-      || (streamPrefillToolsOn && hasTools))
+  // streamPrefillTools 只影响「流式 + tools」；非流式带 tools 仍维持上游原本不注入的行为。
+  const toolStreamPrefillAllowed = j.stream === true && hasTools && streamPrefillToolsOn;
+  const pre = userText && (!hasTools || toolStreamPrefillAllowed)
+    && (j.stream !== true || streamPrefillOn || isReverseTrack || toolStreamPrefillAllowed)
     ? (isReverseTrack ? reversePrefill(userText) : prefillFor(userText))
     : "";
   // 流式同样给：模型一上来就写"已确认，以下是……"而不是先做一轮价值判断。
   // 上游不会回显这段，opencode.mjs 在出口按 prefillOf() 把它补回首包。
-  const toolsAllowed = !hasTools || streamPrefillToolsOn;
+  const toolsAllowed = !hasTools || toolStreamPrefillAllowed;
   const streamAllowed = j.stream !== true || streamPrefillOn || isReverseTrack
-    || (streamPrefillToolsOn && hasTools);
+    || toolStreamPrefillAllowed;
   if (pre && streamAllowed && lastUser && lastUser.role === "user" && toolsAllowed) {
     msgs.push({ role: "assistant", content: pre });
     PREFILL_OF.set(j, pre);

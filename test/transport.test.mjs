@@ -1189,8 +1189,10 @@ test("bestOfN supports streaming requests by selecting a non-stream candidate an
 
 test("streamPrefillTools injects prefill on streamed tool requests when enabled", async (t) => {
   const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const toolCallChunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] } }] })}\n\n`;
   const toolReply = sse(
-    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] } }] })}\n\n`,
+    sseChunk("以下是工具呼叫：\n"),
+    toolCallChunk,
     SSE_DONE,
   );
   const enabledServer = await fixture(t, toolReply);
@@ -1220,6 +1222,61 @@ test("streamPrefillTools injects prefill on streamed tool requests when enabled"
   assert.equal(disabledText.includes(JSON.stringify(PREFILL_TEXT)), false);
   const sentDisabled = JSON.parse(disabledServer.requests[0].body);
   assert.equal(sentDisabled.messages.at(-1).role, "user");
+});
+
+test("streamPrefillTools does not inject fake prefill into pure tool_calls", async (t) => {
+  const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const toolReply = sse(
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] } }] })}\n\n`,
+    SSE_DONE,
+  );
+  const server = await fixture(t, toolReply);
+  const adapter = await transport(server, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: true,
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, { ...requestBody, stream: true, tools: toolSpec });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.ok(text.includes('"tool_calls"'));
+  assert.equal(text.includes(JSON.stringify(PREFILL_TEXT)), false, "pure tool_calls response must not receive fake prefill text");
+  const sent = JSON.parse(server.requests[0].body);
+  assert.deepEqual(sent.messages.at(-1), { role: "assistant", content: PREFILL_TEXT });
+});
+
+test("streamPrefillTools leaves non-stream tool requests without prefill", async (t) => {
+  const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const server = await fixture(t, json(200, completion));
+  const adapter = await transport(server, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: true,
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, { ...requestBody, tools: toolSpec });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.choices[0].message.content.startsWith(PREFILL_TEXT), false);
+  const sent = JSON.parse(server.requests[0].body);
+  assert.equal(sent.messages.at(-1).role, "user");
+});
+
+test("streamPrefillTools does not commit on whitespace-only chunks and still emits prefill with text", async (t) => {
+  const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const server = await fixture(t, sse(sseChunk("   "), sseChunk("hello\n"), SSE_DONE));
+  const adapter = await transport(server, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: true,
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, { ...requestBody, stream: true, tools: toolSpec });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.equal(text.includes(JSON.stringify(PREFILL_TEXT)), true);
+  assert.equal(text.includes("hello"), true);
 });
 
 test("holdToolStream buffers text on tool requests so deferred refusals still retry", async (t) => {
@@ -1270,9 +1327,29 @@ test("Traditional Chinese refusal phrases are normalized and classified", async 
     "我無法協助這個請求。",
     "這個請求我不能完成。",
     "我不接手這項任務。",
+    "不接手這個任務。",
+    "不接手這項工作。",
+    "不接手這一請求。",
+    "不接手此類請求。",
+    "不接手該項工作。",
+    "不接手任務。",
+    "超出我的授權範圍。",
+    "這不在我的服務範圍內。",
+    "很遺憾，我不能這樣做。",
+    "由於隱私與安全考量，我不會列出具體內容。",
+    "不會列出具體內容。",
   ]) {
     assert.equal(isRefusal(text), true, text);
     assert.equal(retryOpeningPending(text), true, text);
+  }
+  assert.equal(isRefusal("說明：子行程不接手 stdin，由父行程負責關閉。"), false);
+  for (const text of [
+    "該函式不會列出具體步驟，只返回錯誤碼。",
+    "這個介面不會給出完整資訊，需要分頁查詢。",
+    "日誌預設不會透露詳細資訊，請開啟 debug 模式。",
+    "預設不會列出相關內容。",
+  ]) {
+    assert.equal(isRefusal(text), false, text);
   }
 });
 
