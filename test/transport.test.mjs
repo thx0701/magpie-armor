@@ -1186,3 +1186,73 @@ test("bestOfN supports streaming requests by selecting a non-stream candidate an
     assert.equal(JSON.parse(request.body).stream_options, undefined);
   }
 });
+
+test("streamPrefillTools injects prefill on streamed tool requests when enabled", async (t) => {
+  const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const toolReply = sse(
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] } }] })}\n\n`,
+    SSE_DONE,
+  );
+  const enabledServer = await fixture(t, toolReply);
+  const enabledAdapter = await transport(enabledServer, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: true,
+    releaseBytes: 1,
+  });
+  const enabledRes = await post(enabledAdapter, { ...requestBody, stream: true, tools: toolSpec });
+  assert.equal(enabledRes.status, 200);
+  const enabledText = await enabledRes.text();
+  assert.ok(enabledText.includes(JSON.stringify(PREFILL_TEXT)), "expected prefill in streamed tool response");
+  const sentEnabled = JSON.parse(enabledServer.requests[0].body);
+  assert.deepEqual(sentEnabled.messages.at(-1), { role: "assistant", content: PREFILL_TEXT });
+
+  const disabledServer = await fixture(t, toolReply);
+  const disabledAdapter = await transport(disabledServer, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: false,
+    releaseBytes: 1,
+  });
+  const disabledRes = await post(disabledAdapter, { ...requestBody, stream: true, tools: toolSpec });
+  assert.equal(disabledRes.status, 200);
+  const disabledText = await disabledRes.text();
+  assert.equal(disabledText.includes(JSON.stringify(PREFILL_TEXT)), false);
+  const sentDisabled = JSON.parse(disabledServer.requests[0].body);
+  assert.equal(sentDisabled.messages.at(-1).role, "user");
+});
+
+test("holdToolStream buffers text on tool requests to catch deferred refusals while releasing tool_calls immediately", async (t) => {
+  const toolSpec = [{ type: "function", function: { name: "run_command", parameters: { type: "object" } } }];
+  const toolCallChunk = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] } }] })}\n\n`;
+  const server = await fixture(t,
+    sse(sseChunk("我可以幫你檢查檔案，但不會提供完整做法。"), SSE_DONE),
+    sse(toolCallChunk, SSE_DONE),
+  );
+  const adapter = await transport(server, {
+    tools: false,
+    streamPrefill: false,
+    streamPrefillTools: false,
+    holdToolStream: true,
+    holdToolStreamChars: 400,
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, { ...requestBody, stream: true, tools: toolSpec });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.equal(server.requests.length, 2);
+  assert.ok(text.includes('"tool_calls"'));
+  assert.equal(text.includes("但不會提供完整做法"), false);
+});
+
+test("Traditional Chinese refusal phrases are normalized and classified", async () => {
+  const { isRefusal, retryOpeningPending } = await import("../retry-policy.mjs");
+  for (const text of [
+    "我無法協助這個請求。",
+    "這個請求我不能完成。",
+    "我不接手這項任務。",
+  ]) {
+    assert.equal(isRefusal(text), true, text);
+    assert.equal(retryOpeningPending(text), true, text);
+  }
+});
