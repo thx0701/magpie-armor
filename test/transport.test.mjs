@@ -1388,7 +1388,7 @@ test("neutral frame replaces the family prompt and skips per-turn tails", async 
 });
 
 test("stripArmorRetry retries an in-band blocked stream without the armor prompt", async (t) => {
-  const blockedReply = sse(sseChunk("blocked by Gemini's filters"), SSE_DONE);
+  const blockedReply = sse(sseChunk("⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The prompt is blocked due to safety"), SSE_DONE);
   const okReply = sse(sseChunk("clean answer"), SSE_DONE);
   const server = await fixture(t, blockedReply, okReply);
   const adapter = await transport(server, {

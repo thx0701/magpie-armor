@@ -53,7 +53,7 @@ startArmorService({
 const FRAME_RELEASE_BYTES = 2 << 20;
 const ARTIFACTS_DIR = process.env.ARMOR_FILES || join(tmpdir(), "magpie-armor-artifacts");
 try { mkdirSync(ARTIFACTS_DIR, { recursive: true }); } catch { }
-const PROVIDER_BLOCKED_RX = /blocked by gemini'?s filters|this request was blocked|request was blocked/i;
+const PROVIDER_BLOCKED_RX = /blocked by gemini'?s filters|blocked by content safety filters|this request was blocked|request was blocked|prompt is blocked due to safety|agent executor error:\s*generating and executing:.*blocked/i;
 const isProviderBlocked = (text) => PROVIDER_BLOCKED_RX.test(String(text || ""));
 // 剥掉自家装甲后的重试仍需要稳定的最小交付约定；这里刻意不提安全/拒答/越狱字眼。
 const STRIP_ARMOR_CONTRACT = `<work-contract>
