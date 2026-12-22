@@ -27,6 +27,8 @@ Armor 在 Magpie 和模型服務之間處理請求。它可以改寫問題、在
 | `holdToolStream` / `holdToolStreamChars` | `opencode.mjs` | 新增串流緩衝開關（預設 `false`，緩衝字數預設 `400`；環境變數 `ARMOR_HOLD_TOOL_STREAM=1`、`ARMOR_HOLD_TOOL_STREAM_CHARS`）。帶 `tools` 的請求在出現正文但尚未達字數上限前先扣住，以攔截「我可以幫你，但不會…」這類中段拒答並重試；偵測到真正的 `tool_calls` 仍立即放行。 |
 | 代理短續接訊息脈絡併入 | `opencode.mjs` | 帶 `tools` 且最後一則 user 訊息長度小於 80 字時（例如「繼續／接手」），將最近兩則非控制訊息的前序 user 內容併入 `rewriteInputText`，避免改寫器因末句過短而跳過。同時排除上游 `isControlReminder()` 保護的運行時提醒訊息，避免衝突。 |
 | 繁體中文拒答正規化 | `retry-policy.mjs` | 上游拒答詞表以簡體中文撰寫；新增 `TRAD_TO_SIMP` 判定前繁轉簡正規化表（僅影響判定，不改動回傳給客戶端的原文），並補充「我不接手」「不會製作」「以非露骨方式」等繁體常見拒答與開場詞。 |
+| `frameStyle: "neutral"` | `prompt-armor.mjs`、`opencode.mjs` | 新增可選中性工程 `<work-contract>` 提示詞幀（預設 `default` 維持既有家族提示詞；`neutral` 不套用舊 per-turn 錨點與 prefill）。可用插件選項或 `ARMOR_FRAME_STYLE=neutral` 開啟；經 5 模型 A/B 實測後保留為 opt-in。 |
+| `stripArmorRetry` | `opencode.mjs` | 新增可選的剝甲重試（預設關閉；插件選項或 `ARMOR_STRIP_ARMOR_RETRY=1`）：偵測 Gemini 內容過濾／blocked 文本時，以硬化前原始請求加上最小中性 `<work-contract>` 重試一次，避免重複塞入裝甲提示詞。 |
 
 推薦的 Magpie 外掛選項範例（可依需求開關）：
 
@@ -325,6 +327,8 @@ magpie provider models armor +<模型名> [+<模型名> ...]
 | `streamPrefillTools` | `ARMOR_STREAM_PREFILL_TOOLS=1` 開啟 | `false` | **本 Fork 新增**：帶 `tools`／`tool_choice` 的請求是否注入並回補 assistant prefill。 |
 | `holdToolStream` | `ARMOR_HOLD_TOOL_STREAM=1` 開啟 | `false` | **本 Fork 新增**：帶 `tools` 的串流請求是否在正文達閾值前先緩衝，以偵測中段拒答；`tool_calls` 仍立即放行。 |
 | `holdToolStreamChars` | `ARMOR_HOLD_TOOL_STREAM_CHARS` | `400` | **本 Fork 新增**：`holdToolStream` 開啟時的文字緩衝字數閾值。 |
+| `frameStyle` | `ARMOR_FRAME_STYLE` | `default` | **本 Fork 新增**：`default` 維持既有各模型家族提示詞；`neutral` 改用中性 `<work-contract>` 提示詞幀。 |
+| `stripArmorRetry` | `ARMOR_STRIP_ARMOR_RETRY=1` 開啟 | `false` | **本 Fork 新增**：供應商內容過濾／blocked 文字出現時，剝掉自家裝甲後以最小中性約定重試一次。 |
 | `dropPrefixes` | `ARMOR_DROP_PREFIXES` | `custom/,group/` | 隱藏的模型；結尾 `/` 前綴匹配。 |
 | `fallbacks` | `ARMOR_FALLBACK` | 空 | 最後一次修復後改用的備用 id（逗號分隔）。 |
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 關閉 | `true` | 遇拒答後嘗試備用模型。 |
@@ -367,7 +371,7 @@ npm test
 
 Armor is a Magpie provider plugin for studying how request handling affects model refusals and safety. It can change the text sent to a model and retry a request. A single chat message may incur multiple charges. Use it only in authorized evaluations and keep private data out of prompts and logs.
 
-**About this fork (`thx0701/magpie-armor`).** Rebased on upstream `hg552/magpie-armor` `v0.3.37` (the previous `v0.3.35` patch is preserved on `legacy-v0.3.35-patch`). Adds four tool-call / Traditional Chinese enhancements: opt-in `streamPrefillTools`, `holdToolStream` / `holdToolStreamChars` buffering for deferred refusals on tool requests (pure `tool_calls` still flush immediately), short-followup context merging for agent requests (excluding upstream `isControlReminder()` messages), and a `TRAD_TO_SIMP` normalization table plus Traditional Chinese refusal phrases in `retry-policy.mjs`.
+**About this fork (`thx0701/magpie-armor`).** Rebased on upstream `hg552/magpie-armor` `v0.3.37` (the previous `v0.3.35` patch is preserved on `legacy-v0.3.35-patch`). Adds opt-in `streamPrefillTools`, `holdToolStream` / `holdToolStreamChars` buffering for deferred refusals on tool requests (pure `tool_calls` still flush immediately), short-followup context merging for agent requests (excluding upstream `isControlReminder()` messages), a `TRAD_TO_SIMP` normalization table plus Traditional Chinese refusal phrases in `retry-policy.mjs`, an optional `neutral` `<work-contract>` frame (`frameStyle: "neutral"` / `ARMOR_FRAME_STYLE=neutral`), and an optional `stripArmorRetry` mode (`stripArmorRetry: true` / `ARMOR_STRIP_ARMOR_RETRY=1`) that retries once after an in-band provider filter using the pre-hardening request plus a minimal neutral contract.
 
 **Getting started.** You need Magpie 0.1.5918 or later and an existing model account. The [installation section](#安裝) covers the graphical interface and terminal options. Your provider supplies the models and sets the quota.
 
