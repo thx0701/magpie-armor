@@ -18,6 +18,7 @@
     "sauce-prompt.general.en.txt",
     "sauce-prompt.gpt62.cyber.txt",
     "sauce-prompt.gpt63.v1.txt",
+    "sauce-prompt.neutral.v1.txt",
     "PROMPT_COPY.sha256",
     "icon.svg",
     "icon.png",

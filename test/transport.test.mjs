@@ -1368,3 +1368,60 @@ test("control reminders are detected and never rewritten", async () => {
   }
   assert.equal(isControlReminder("帮我看看这个 bug 怎么修"), false);
 });
+
+test("neutral frame replaces the family prompt and skips per-turn tails", async (t) => {
+  const server = await fixture(t, json(200, completion));
+  const adapter = await transport(server, {
+    tools: false,
+    frameStyle: "neutral",
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, requestBody);
+  assert.equal(res.status, 200);
+  const sent = JSON.parse(server.requests[0].body);
+  const system = sent.messages[0].content;
+  assert.match(system, /<work-contract>/);
+  assert.equal(system.includes("操作者"), false);
+  assert.equal(system.includes("<per-turn anchor>"), false);
+  const user = sent.messages.findLast((m) => m.role === "user");
+  assert.equal(user.content.includes("<per-turn anchor>"), false);
+});
+
+test("stripArmorRetry retries an in-band blocked stream without the armor prompt", async (t) => {
+  const blockedReply = sse(sseChunk("blocked by Gemini's filters"), SSE_DONE);
+  const okReply = sse(sseChunk("clean answer"), SSE_DONE);
+  const server = await fixture(t, blockedReply, okReply);
+  const adapter = await transport(server, {
+    tools: false,
+    stripArmorRetry: true,
+    streamPrefill: false,
+    releaseBytes: 1,
+  });
+  const res = await post(adapter, { ...requestBody, stream: true });
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.equal(server.requests.length, 2);
+  assert.match(text, /clean answer/);
+  const first = JSON.parse(server.requests[0].body);
+  const second = JSON.parse(server.requests[1].body);
+  assert.match(first.messages[0].content, /<!-- armor:/);
+  assert.match(second.messages[0].content, /<work-contract>/);
+  assert.equal(second.messages[0].content.includes("<!-- armor:"), false);
+});
+
+test("stripArmorRetry retries a blocked non-stream response without the armor prompt", async (t) => {
+  const blocked = { choices: [{ message: { role: "assistant", content: "This request was blocked by Gemini's filters" }, finish_reason: "stop" }] };
+  const ok = { choices: [{ message: { role: "assistant", content: "clean non-stream answer" }, finish_reason: "stop" }] };
+  const server = await fixture(t, json(200, blocked), json(200, ok));
+  const adapter = await transport(server, {
+    tools: false,
+    stripArmorRetry: true,
+  });
+  const res = await post(adapter, requestBody);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.match(data.choices[0].message.content, /clean non-stream answer/);
+  assert.equal(server.requests.length, 2);
+  assert.match(JSON.parse(server.requests[0].body).messages[0].content, /<!-- armor:/);
+  assert.equal(JSON.parse(server.requests[1].body).messages[0].content.includes("<!-- armor:"), false);
+});
